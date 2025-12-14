@@ -1,104 +1,94 @@
 #!/usr/bin/env python3
-# Вариант 15. Этап 2: промежуточное представление -> машинный код
+# Вариант 15. Этап 2: формирование машинного кода.
+#
+# Главное по замечаниям препода:
+#  1) Не читаем IR из JSON – снова сами разбираем ASM в IR (список словарей)
+#     с помощью функций из et_1.py. IR существует только в памяти.
+#  2) Для каждого поля используем МАСКУ и логическое И (&) по спецификации.
 
 import argparse
-import json
+from pathlib import Path
 
-# Этап 2, пункт 1:
-# Вспомогательная функция преобразования целого числа в последовательность байтов
-# в формате little-endian (младший байт первый).
-def int_to_bytes_le(value: int, size: int) -> bytes:
-    return bytes((value >> (8 * i)) & 0xFF for i in range(size))
+# Импортируем разбор ASM и построение IR из Этапа 1
+from et_1 import parse_program
 
 
-# Этап 2, пункт 1:
-# Реализация побитовой упаковки каждой команды по схемам из спецификации варианта 15.
-
-def encode_const(inst):
-    # CONST: A:0–7, B:8–20, размер 3 байта.
+def encode_instruction(inst: dict) -> bytes:
+    """
+    Кодируем одну IR-инструкцию в байты по варианту 15.
+    Используем маски (&) для ограничения полей по ширине.
+    """
+    mnemonic = inst["mnemonic"]
     A = inst["A"]
     B = inst["B"]
-    instr = A | (B << 8)
-    return int_to_bytes_le(instr, 3)
+
+    # A всегда 8 бит (0–7)
+    A_masked = A & 0xFF
+
+    if mnemonic == "CONST":
+        # CONST: A (0–7), B (8–20, 13 бит), всего 3 байта (24 бита)
+        # Маска для B: 13 бит => 0x1FFF
+        B_masked = B & 0x1FFF
+        value = A_masked | (B_masked << 8)
+        return value.to_bytes(3, "little")
+
+    if mnemonic == "LOAD":
+        # LOAD: A (0–7), B (8–30, 23 бита), всего 4 байта (32 бита)
+        # Маска для B: 23 бита => 0x7FFFFF
+        B_masked = B & 0x7FFFFF
+        value = A_masked | (B_masked << 8)
+        return value.to_bytes(4, "little")
+
+    if mnemonic == "STORE":
+        # STORE: A (0–7), B (8–30, 23 бита), всего 4 байта (32 бита)
+        B_masked = B & 0x7FFFFF
+        value = A_masked | (B_masked << 8)
+        return value.to_bytes(4, "little")
+
+    if mnemonic == "BTREVERSE":
+        # BTREVERSE: A (0–7), B (8–15, 8 бит), всего 2 байта (16 бит)
+        # Маска для B: 8 бит => 0xFF
+        B_masked = B & 0xFF
+        value = A_masked | (B_masked << 8)
+        return value.to_bytes(2, "little")
+
+    raise ValueError(f"Неизвестная мнемоника: {mnemonic}")
 
 
-def encode_load(inst):
-    # LOAD: A:0–7, B:8–30, размер 4 байта.
-    A = inst["A"]
-    B = inst["B"]
-    instr = A | (B << 8)
-    return int_to_bytes_le(instr, 4)
-
-
-def encode_store(inst):
-    # STORE: A:0–7, B:8–30, размер 4 байта.
-    A = inst["A"]
-    B = inst["B"]
-    instr = A | (B << 8)
-    return int_to_bytes_le(instr, 4)
-
-
-def encode_bitrev(inst):
-    # BITREV: A:0–7, B:8–15 (смещение), размер 2 байта.
-    A = inst["A"]
-    B = inst["B"]
-    instr = A | (B << 8)
-    return int_to_bytes_le(instr, 2)
-
-
-# Этап 2, пункт 1:
-# Общая функция выбора нужной схемы кодирования.
-def encode_instruction(inst):
-    m = inst["mnemonic"].upper()
-    if m == "CONST":
-        return encode_const(inst)
-    if m == "LOAD":
-        return encode_load(inst)
-    if m == "STORE":
-        return encode_store(inst)
-    if m == "BITREV":
-        return encode_bitrev(inst)
-    raise ValueError("Неизвестная команда: " + m)
-
-
-def main():
-    # Этап 2, пункт 1:
-    # CLI-интерфейс: путь к IR, путь к бинарнику, режим тестирования.
+def main() -> None:
     parser = argparse.ArgumentParser(
-        description="Вариант 15. Этап 2: IR -> машинный код"
+        description="Этап 2 (вариант 15): ASM -> машинный код (без JSON, с масками полей)"
     )
-    parser.add_argument("ir_input", help="JSON с промежуточным представлением")
-    parser.add_argument("bin_output", help="выходной бинарный файл")
+    # Теперь на вход подаём СРАЗУ ASM-файл, а не JSON:
+    parser.add_argument("source", help="путь к ASM-файлу (program.asm)")
+    parser.add_argument("bin_output", help="путь к выходному бинарному файлу (program.bin)")
     parser.add_argument(
         "--test",
         action="store_true",
-        help="выводить байты каждой команды для сверки с тестами спецификации",
+        help="режим теста: вывод байт каждой команды в формате 0x..",
     )
     args = parser.parse_args()
 
-    # Чтение IR, полученного на этапе 1.
-    with open(args.ir_input, "r", encoding="utf-8") as f:
-        ir = json.load(f)
+    # Строим IR в памяти (список словарей) – никакого JSON.
+    ir = parse_program(args.source)
 
-    binary = bytearray()
+    code_bytes = bytearray()
 
-    # Этап 2, пункт 1 и 4:
-    # Трансляция каждой команды IR в машинное представление и накопление байтов.
     for inst in ir:
-        code = encode_instruction(inst)
-        binary.extend(code)
+        encoded = encode_instruction(inst)
+        code_bytes.extend(encoded)
+
         if args.test:
-            print(", ".join(f"0x{b:02X}" for b in code))
+            hex_bytes = ", ".join(f"0x{b:02X}" for b in encoded)
+            print(f"{inst['mnemonic']}: {hex_bytes}")
 
-    # Этап 2, пункт 2:
-    # Записываем результат ассемблирования в двоичный выходной файл.
-    with open(args.bin_output, "wb") as f:
-        f.write(binary)
+    # Записываем результат ассемблирования в двоичный файл
+    Path(args.bin_output).write_bytes(code_bytes)
 
-    # Этап 2, пункт 3:
-    # Выводим число ассемблированных байт.
-    print("Размер бинарного файла:", len(binary), "байт")
+    # Выводим размер файла в байтах
+    print(f"Размер двоичного файла: {len(code_bytes)} байт")
 
 
 if __name__ == "__main__":
     main()
+

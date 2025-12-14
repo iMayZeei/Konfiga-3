@@ -1,46 +1,48 @@
 #!/usr/bin/env python3
-# Вариант 15. Этап 1: ассемблер -> промежуточное представление (IR)
+# Вариант 15. Этап 1: разбор программы и построение промежуточного представления (IR).
+#
+# Главное изменение по замечанию препода:
+#  - IR НЕ сохраняем в JSON, а держим только в памяти (список словарей).
 
 import argparse
-import json
 
-# Этап 1, пункт 2:
-# Описание мнемоник и кодов операций (поле A) по спецификации варианта 15.
+
+# Спецификация варианта 15 (коды операций)
 OPCODES = {
-    "CONST": 151,   # загрузка константы
-    "LOAD": 195,    # чтение значения из памяти
-    "STORE": 209,   # запись значения в память
-    "BITREV": 163,  # унарная операция bitreverse()
+    "CONST": 151,       # A = 151, размер 3 байта
+    "LOAD": 195,        # A = 195, размер 4 байта
+    "STORE": 209,       # A = 209, размер 4 байта
+    "BTREVERSE": 163,   # основное имя btreverse()
+    "BITREV": 163,      # алиас, как в program.asm
 }
 
-# Размеры команд в байтах (из таблиц задания)
+
+# Размеры команд в байтах по таблице варианта 15
 SIZES = {
     "CONST": 3,
     "LOAD": 4,
     "STORE": 4,
-    "BITREV": 2,
+    "BTREVERSE": 2,
 }
 
 
 def strip_comment(line: str) -> str:
-    # Этап 1, пункт 2:
-    # Поддержка комментариев в языке ассемблера (начинаются с ';').
+    """Обрезаем комментарий, начинающийся с ';', и лишние пробелы."""
     if ";" in line:
         line = line.split(";", 1)[0]
     return line.strip()
 
 
-def parse_line(line: str):
-    """
-    Этап 1, пункт 2 и 4:
-    Разбор одной строки человеческо-читаемого языка ассемблера
-    в промежуточное представление (словарь с полями A, B, size и mnemonic).
+def parse_number(token: str) -> int:
+    """Число может быть в виде 10 или 0x10."""
+    return int(token, 0)
 
-    Принятый синтаксис (упрощённый "алгебраический"):
-        CONST 123       ; константа в аккумулятор
-        LOAD  100       ; чтение из памяти по адресу 100
-        STORE 200       ; запись аккумулятора в память по адресу 200
-        BITREV 3        ; bitreverse( MEM[ACC + 3] )
+
+def parse_line(line: str) -> dict | None:
+    """
+    Разбор одной строки ASM в словарь IR.
+    IR-инструкция – это словарь, например:
+      {"mnemonic": "CONST", "A": 151, "B": 152}
     """
     line = strip_comment(line)
     if not line:
@@ -49,63 +51,89 @@ def parse_line(line: str):
     parts = line.split()
     mnemonic = parts[0].upper()
 
+    if mnemonic == "BITREV":
+        mnemonic = "BTREVERSE"
+
     if mnemonic not in OPCODES:
         raise ValueError(f"Неизвестная команда: {mnemonic}")
 
-    # Каждая команда в нашем синтаксисе имеет ровно один числовой аргумент.
-    if len(parts) != 2:
-        raise ValueError(f"{mnemonic}: ожидается один аргумент (константа/адрес/смещение)")
+    A = OPCODES[mnemonic]
 
-    # Можно писать числа как 10, 0x10 и т.п. благодаря int(..., 0)
-    value = int(parts[1], 0)
+    # Вариант 15 по спецификации:
+    #  CONST:   A (0–7) = 151, B (8–20) = константа (13 бит)
+    #  LOAD:    A (0–7) = 195, B (8–30) = адрес (23 бита)
+    #  STORE:   A (0–7) = 209, B (8–30) = адрес (23 бита)
+    #  BTREVERSE: A (0–7) = 163, B (8–15) = смещение/параметр (8 бит)
 
-    inst = {
-        "mnemonic": mnemonic,
-        "A": OPCODES[mnemonic],
-        "B": value,
-        "size": SIZES[mnemonic],
-    }
-    return inst
+    if mnemonic == "CONST":
+        if len(parts) != 2:
+            raise ValueError("Формат: CONST value")
+        imm = parse_number(parts[1])
+        return {"mnemonic": "CONST", "A": A, "B": imm, "size": SIZES["CONST"]}
+
+    if mnemonic == "LOAD":
+        if len(parts) != 2:
+            raise ValueError("Формат: LOAD addr")
+        addr = parse_number(parts[1])
+        return {"mnemonic": "LOAD", "A": A, "B": addr, "size": SIZES["LOAD"]}
+
+    if mnemonic == "STORE":
+        if len(parts) != 2:
+            raise ValueError("Формат: STORE addr")
+        addr = parse_number(parts[1])
+        return {"mnemonic": "STORE", "A": A, "B": addr, "size": SIZES["STORE"]}
+
+    if mnemonic == "BTREVERSE":
+        if len(parts) != 2:
+            raise ValueError("Формат: BTREVERSE value")
+        param = parse_number(parts[1])
+        return {"mnemonic": "BTREVERSE", "A": A, "B": param, "size": SIZES["BTREVERSE"]}
+
+    raise ValueError(f"Парсер не поддерживает мнемонику: {mnemonic}")
 
 
-def main():
-    # Этап 1, пункт 1:
-    # Ассемблер принимает на вход аргументы командной строки:
-    #   - путь к исходному файлу с текстом программы
-    #   - путь к файлу результата (IR в JSON)
-    #   - режим тестирования (--test)
+def parse_program(path: str) -> list[dict]:
+    """
+    Читает ASM-файл и возвращает список словарей IR.
+    Это и есть «оставляем промежуточное представление в памяти».
+    """
+    instructions: list[dict] = []
+    with open(path, "r", encoding="utf-8") as f:
+        for line in f:
+            inst = parse_line(line)
+            if inst is not None:
+                instructions.append(inst)
+    return instructions
+
+
+def main() -> None:
+    # Этап 1: CLI-приложение ассемблера, но без JSON-файла.
     parser = argparse.ArgumentParser(
-        description="Вариант 15. Этап 1: ассемблер -> IR"
+        description="Этап 1 (вариант 15): разбор ASM и вывод IR (без JSON)"
     )
-    parser.add_argument("source", help="исходный .asm файл")
-    parser.add_argument("ir_output", help="выходной JSON-файл с промежуточным представлением")
+    parser.add_argument("source", help="путь к ASM-файлу (program.asm)")
     parser.add_argument(
         "--test",
         action="store_true",
-        help="вывести A,B для каждой команды для сверки со спецификацией УВМ",
+        help="режим тестирования: вывести A,B (и размер) для каждой команды",
     )
     args = parser.parse_args()
 
-    # Этап 1, пункт 4:
-    # Формируем внутреннее представление (список словарей с A,B,size,mnemonic).
-    instructions = []
-    with open(args.source, "r", encoding="utf-8") as f:
-        for line in f:
-            inst = parse_line(line)
-            if inst:
-                instructions.append(inst)
+    ir = parse_program(args.source)
 
-    # Сохраняем IR в JSON-файл.
-    with open(args.ir_output, "w", encoding="utf-8") as f:
-        json.dump(instructions, f, ensure_ascii=False, indent=2)
-
-    # Этап 1, пункт 5:
-    # В режиме тестирования выводим промежуточное представление в формате полей A,B.
     if args.test:
-        for inst in instructions:
-            print(f"A={inst['A']}, B={inst['B']}")
+        # Выводим A и B как в спецификации (вместо JSON-файла).
+        for inst in ir:
+            parts = [f"A={inst['A']}", f"B={inst['B']}"]
+            print(", ".join(parts))
+
+        print(f"Всего команд: {len(ir)}")
+
+    # Никакого сохранения IR на диск здесь НЕТ:
+    # по требованию препода промежуточное представление остаётся только в памяти.
 
 
 if __name__ == "__main__":
     main()
+
 
